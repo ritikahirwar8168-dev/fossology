@@ -691,6 +691,48 @@ class SchedulerTest extends \PHPUnit\Framework\TestCase
   }
 
   /**
+   * @brief Each target has an exact match and a one-line match in another folder.
+   */
+  public function testEnhancedReusePrefersExactMatchesWithSameFilename()
+  {
+    $this->setUpTables();
+    $this->setUpRepo();
+
+    // The exact match comes first for item 43 and last for item 39.
+    $repoFiles = $this->testDb->getFossSysConf() . '/repo/files/';
+    foreach ([9001 => [23, 43], 9002 => [19, 39]] as $pfileId => $items) {
+      $content = "int value = $pfileId;\n";
+      $sha1 = sha1($content);
+      $md5 = md5($content);
+      $size = strlen($content);
+      file_put_contents("$repoFiles$sha1.$md5.$size", $content);
+      $this->dbManager->insertTableRow('pfile', [
+        'pfile_pk' => $pfileId, 'pfile_sha1' => strtoupper($sha1),
+        'pfile_md5' => strtoupper($md5), 'pfile_size' => $size
+      ]);
+      foreach ($items as $itemId) {
+        $this->dbManager->updateTableRow('uploadtree_a',
+          ['ufile_name' => 'a.c', 'pfile_fk' => $pfileId], 'uploadtree_pk', $itemId);
+      }
+    }
+    $this->clearingDao->createDecisionFromEvents(23, $this->userId, $this->groupId,
+      DecisionTypes::DO_NOT_USE, DecisionScopes::ITEM, []);
+    $this->insertDecisionFromTwoEvents(DecisionScopes::ITEM, 19);
+    $this->uploadDao->addReusedUpload(3, 2, $this->groupId, $this->groupId, UploadDao::REUSE_ENHANCED);
+
+    list($success, $output, $retCode) = $this->runnerCli->run(3, $this->userId, $this->groupId);
+    $this->rmRepo();
+    $this->assertTrue($success);
+    $this->assertSame(0, $retCode, $output);
+    $decisions = $this->dbManager->getRows("SELECT uploadtree_fk, decision_type FROM clearing_decision
+      WHERE uploadtree_fk IN (39, 43) AND group_fk = $1", [$this->groupId]);
+    $this->assertCount(2, $decisions);
+    $types = array_column($decisions, 'decision_type', 'uploadtree_fk');
+    $this->assertEquals(DecisionTypes::DO_NOT_USE, $types[43]);
+    $this->assertEquals(DecisionTypes::IDENTIFIED, $types[39]);
+  }
+
+  /**
    * @brief Test multiple reuse selections validation logic
    * @test
    * -# Test the validation logic for multiple reuse selections

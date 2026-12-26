@@ -685,10 +685,11 @@ bool ReuserDatabaseHandler::processEnhancedUploadReuse(
   std::string targetFilter = targetNeedsFilter
     ? " AND ut.upload_fk=" + std::to_string(uploadId) : "";
 
+  // Resolve all candidates before writing a decision for each target item.
+  std::map<int, int> sourceByTarget;
   for (int pfileFk : toImport)
   {
-    int originalDecision = reusedMap.at(pfileFk);
-
+    fo_scheduler_heart(0);
     std::string reusedPath = getRepoPathOfPfile(pfileFk);
     if (reusedPath.empty()) continue;
 
@@ -712,16 +713,27 @@ bool ReuserDatabaseHandler::processEnhancedUploadReuse(
       std::string newPath = getRepoPathOfPfile(newPfileFk);
       if (newPath.empty()) continue;
 
-      int diffCount = diffLineCount(reusedPath, newPath);
-      if (diffCount < 0) return false; // diff failed
-      if (diffCount < 5)
+      // An exact content match takes precedence in either traversal order.
+      if (pfileFk != newPfileFk)
       {
-        int newDecision = createCopyOfClearingDecision(
-          uploadId, newItemPk, userId, groupId, originalDecision);
-        if (newDecision > 0)
-          fo_scheduler_heart(1);
+        auto match = sourceByTarget.find(newItemPk);
+        if (match != sourceByTarget.end() && match->second == newPfileFk)
+          continue;
+
+        int diffCount = diffLineCount(reusedPath, newPath);
+        if (diffCount < 0) return false;
+        if (diffCount >= 5) continue;
       }
+      sourceByTarget[newItemPk] = pfileFk;
     }
+  }
+
+  for (const auto& match : sourceByTarget)
+  {
+    int newDecision = createCopyOfClearingDecision(
+      uploadId, match.first, userId, groupId, reusedMap.at(match.second));
+    if (newDecision > 0)
+      fo_scheduler_heart(1);
   }
   return true;
 }
